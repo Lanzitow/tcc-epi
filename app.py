@@ -1,114 +1,80 @@
-import streamlit as st
-from ultralytics import YOLO
-import cv2
-import numpy as np
+import gradio as gr
 from PIL import Image
-import pandas as pd
-import io
+from ultralytics import YOLO
+from huggingface_hub import hf_hub_download
+import spaces
+import numpy as np
 
-# 1. Configuração Avançada da Página
-st.set_page_config(page_title="Smart Safety - IA", page_icon="🛡️", layout="wide")
+# Carrega os modelos
+model_path = hf_hub_download(
+    repo_id="AlanDemetrio/epi-detection-yolo26n",
+    filename="best_final.pt"
+)
+model_epi = YOLO(model_path)
+model_pessoa = YOLO("yolo26n.pt")
 
-# Custom CSS para deixar as métricas mais bonitas
-st.markdown("""
-<style>
-div[data-testid="metric-container"] {
-    background-color: #f8f9fa;
-    border: 1px solid #e9ecef;
-    padding: 5% 10% 5% 10%;
-    border-radius: 10px;
-    box-shadow: 2px 2px 5px rgba(0,0,0,0.05);
-}
-</style>
-""", unsafe_allow_html=True)
-
-# 2. Cabeçalho Dashboard
-st.markdown("<h1 style='text-align: center; color: #1F618D;'>🛡️ Smart Safety: Visão Computacional para EPIs</h1>", unsafe_allow_html=True)
-st.markdown("<p style='text-align: center; font-size: 16px; color: #5D6D7E;'>Auditoria automatizada de canteiros de obras alimentada por Deep Learning (YOLO)</p>", unsafe_allow_html=True)
-st.divider()
-
-# Carregamento otimizado do modelo
-@st.cache_resource
-def carregar_modelo():
-    return YOLO('best.pt')
-
-model = carregar_modelo()
-
-# 3. Painel Lateral (Sidebar) mais profissional
-with st.sidebar:
-    st.image("https://cdn-icons-png.flaticon.com/512/1942/1942854.png", width=80) 
-    st.header("⚙️ Painel de Controle")
-    confianca = st.slider("🔍 Limiar de Confiança (Confidence)", 0.1, 1.0, 0.50, 0.05, help="Filtra a certeza matemática da IA.")
-    st.markdown("---")
-    arquivo_imagem = st.file_uploader("📸 Faça upload da imagem", type=['jpg', 'jpeg', 'png'])
-    st.markdown("---")
-    st.caption("Desenvolvido para TCC - Ciência de Dados/IA")
-
-# 4. Área Principal
-if arquivo_imagem is not None:
-    imagem_pil = Image.open(arquivo_imagem)
-    imagem_numpy = np.array(imagem_pil)
-    imagem_cv2 = cv2.cvtColor(imagem_numpy, cv2.COLOR_RGB2BGR)
-
-    with st.spinner("🧠 A rede neural está a analisar a imagem em tempo real..."):
-        # Inferência
-        resultados = model(imagem_cv2, conf=confianca)
-        imagem_anotada = resultados[0].plot()
-        imagem_final = cv2.cvtColor(imagem_anotada, cv2.COLOR_BGR2RGB)
-
-        # Extração de Dados da IA para o Dashboard
-        boxes = resultados[0].boxes
-        classes_ids = boxes.cls.cpu().tolist()
-        confiancas = boxes.conf.cpu().tolist()
-        nomes_classes = resultados[0].names
-
-        contagem = {'helmet': 0, 'Vest': 0, 'shoes': 0}
-        detalhes = []
-
-        for cid, conf in zip(classes_ids, confiancas):
-            nome = nomes_classes[int(cid)]
-            if nome in contagem:
-                contagem[nome] += 1
-            # Traduz e guarda para a tabela
-            nome_pt = nome.replace('helmet', 'Capacete').replace('Vest', 'Colete').replace('shoes', 'Botas')
-            detalhes.append({"Equipamento Detetado": nome_pt, "Confiança da IA": f"{conf*100:.1f}%"})
-
-    # 5. Cartões de Métricas (O "Wow Factor")
-    st.markdown("### 📊 Relatório Instantâneo de Deteção")
-    col_m1, col_m2, col_m3 = st.columns(3)
-    col_m1.metric("👷 Capacetes", contagem['helmet'])
-    col_m2.metric("🦺 Coletes de Visibilidade", contagem['Vest'])
-    col_m3.metric("🥾 Botas de Segurança", contagem['shoes'])
-    st.markdown("---")
-
-    # 6. Sistema de Abas Interativas
-    tab1, tab2 = st.tabs(["👁️ Visualizador de Imagem", "📋 Tabela de Dados (Exportável)"])
-
-    with tab1:
-        st.image(imagem_final, caption="Caixas Delimitadoras traçadas pelo modelo YOLO", use_container_width=True)
+@spaces.GPU
+def processar_imagem(image, conf_threshold):
+    if image is None:
+        return None, "Por favor, envie uma imagem."
         
-        # Gerar botão de download da imagem processada
-        img_pil_final = Image.fromarray(imagem_final)
-        buf = io.BytesIO()
-        img_pil_final.save(buf, format="JPEG")
-        byte_im = buf.getvalue()
+    img_np = np.array(image)
+    
+    # Detecção de EPIs e Pessoas
+    results_epi = model_epi.predict(source=image, conf=conf_threshold)[0]
+    results_pessoa = model_pessoa.predict(source=image, classes=[0], conf=0.5)[0]
+    
+    # Plota a imagem com as detecções
+    res_plotted = results_epi.plot()
+    res_pil = Image.fromarray(res_plotted[:, :, ::-1])
+    
+    # Validação do status
+    qtd_pessoas = len(results_pessoa.boxes)
+    qtd_epis = len(results_epi.boxes)
+    
+    if qtd_pessoas > 0 and qtd_epis == 0:
+        status_texto = f"⚠️ ALERTA: {qtd_pessoas} pessoa(s) detectada(s) SEM EPI registrado!"
+    elif qtd_pessoas > 0 and qtd_epis > 0:
+        status_texto = f"✅ OK: {qtd_pessoas} pessoa(s) detectada(s) com {qtd_epis} EPI(s) identificado(s)."
+    elif qtd_epis > 0:
+        status_texto = f"ℹ️ {qtd_epis} EPI(s) detectado(s) na imagem."
+    else:
+        status_texto = "Nenhuma pessoa ou EPI detectado."
         
-        st.download_button(
-            label="📥 Fazer Download da Imagem Auditada",
-            data=byte_im,
-            file_name="auditoria_epi_ia.jpg",
-            mime="image/jpeg",
-            use_container_width=True
+    return res_pil, status_texto
+
+# Texto explicativo formatado em Markdown
+descricao_painel = """
+### 🛠️ Como funciona este painel?
+Envie uma imagem de canteiro de obras ou ambiente industrial para verificar a conformidade no uso de EPIs.
+---
+### 💡 O que é a **Confiança Mínima**?
+A **Confiança Mínima** é o valor de certeza (de 0% a 100%) que o algoritmo de inteligência artificial precisa ter sobre um objeto para exibi-lo na tela como detectado.
+* **Valores Baixos (ex: 0.10 a 0.25):** O modelo fica mais "sensível". Ele tenta capturar qualquer detalhe, mas pode gerar **falsos positivos** (como confundir alças de macacões ou sombras com coletes refletivos).
+* **Valores Recomendados (0.40 a 0.50):** É o ponto de equilíbrio ideal. O modelo ignora ruídos visuais e falsos alarmes, mantendo apenas detecções com alto grau de certeza.
+* **Valores Altos (ex: 0.70 a 0.90):** O modelo fica muito exigente. Ele só aceitará EPIs perfeitamente visíveis e com iluminação ideal, podendo ignorar equipamentos reais se estiverem parcialmente cobertos ou distantes.
+"""
+
+demo = gr.Interface(
+    fn=processar_imagem,
+    inputs=[
+        gr.Image(type="pil", label="Imagem de Entrada"),
+        gr.Slider(
+            minimum=0.1, 
+            maximum=1.0, 
+            value=0.40, 
+            step=0.05, 
+            label="Confiança Mínima",
+            info="Ajuste a exigência do modelo. Recomendado: 0.40 a 0.50 para evitar falsos alarmes."
         )
+    ],
+    outputs=[
+        gr.Image(type="pil", label="Resultado da Detecção"),
+        gr.Textbox(label="Status da Verificação")
+    ],
+    title="👷 Sistema de Detecção de EPIs",
+    description=descricao_painel
+)
 
-    with tab2:
-        if detalhes:
-            st.write("Dados extraídos da inferência do modelo para integração com banco de dados:")
-            df = pd.DataFrame(detalhes)
-            st.dataframe(df, use_container_width=True)
-        else:
-            st.warning("Nenhum equipamento atingiu o limiar de confiança configurado.")
-            
-else:
-    # Ecrã Inicial quando não há foto
-    st.info("👋 Bem-vindo ao sistema **Smart Safety**! Utilize o painel esquerdo para carregar uma fotografia do canteiro de obras e iniciar a auditoria algorítmica.")
+if __name__ == "__main__":
+    demo.launch()
